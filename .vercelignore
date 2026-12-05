@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.db
+*.sqlite3
+.git/
+tests/
+datasets/
+run.bat
+.vscode/
+.idea/
