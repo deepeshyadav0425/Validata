@@ -205,6 +205,66 @@ class TestFakeNewsDetector(unittest.TestCase):
         self.assertEqual(res_404.status_code, 404)
         self.assertEqual(res_404.content_type, "application/json")
 
+    def test_rdap_and_rss_graceful_handling(self):
+        """Verify RDAP domain validator and RSS cross-check handle invalid/offline inputs safely."""
+        from backend.analyzers.source_analyzer import check_domain_age_rdap
+        from backend.analyzers.claim_extractor import cross_reference_news
+
+        # Invalid/local domain rejected immediately
+        self.assertFalse(check_domain_age_rdap("localhost")["available"])
+        self.assertFalse(check_domain_age_rdap("bad domain!!")["available"])
+
+        # Short query skipped cleanly
+        cc = cross_reference_news("hi")
+        self.assertFalse(cc["available"])
+        self.assertEqual(cc["matches"], [])
+
+    def test_pdf_upload_security_and_parsing(self):
+        """Verify /api/analyze/pdf enforces PDF validation and extracts real PDF text."""
+        import io
+        from pypdf import PdfWriter
+
+        # 1. Reject non-PDF extension
+        res_ext = self.client.post(
+            "/api/analyze/pdf",
+            data={"file": (io.BytesIO(b"hello world"), "malware.exe")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(res_ext.status_code, 400)
+
+        # 2. Reject fake .pdf missing %PDF- magic header
+        res_magic = self.client.post(
+            "/api/analyze/pdf",
+            data={"file": (io.BytesIO(b"not a real pdf"), "fake.pdf")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(res_magic.status_code, 400)
+
+        # 3. Accept valid empty-page PDF cleanly (422 no readable text, no 500 crash)
+        writer = PdfWriter()
+        writer.add_blank_page(width=200, height=200)
+        buf = io.BytesIO()
+        writer.write(buf)
+        buf.seek(0)
+        res_blank = self.client.post(
+            "/api/analyze/pdf",
+            data={"file": (buf, "blank.pdf")},
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(res_blank.status_code, 422)
+
+    def test_pwa_manifest_and_sw(self):
+        """Verify PWA manifest and Service Worker are served cleanly."""
+        res_man = self.client.get("/manifest.json")
+        self.assertEqual(res_man.status_code, 200)
+        self.assertIn(b"Validata", res_man.data)
+        res_man.close()
+
+        res_sw = self.client.get("/sw.js")
+        self.assertEqual(res_sw.status_code, 200)
+        self.assertIn(b"CACHE_NAME", res_sw.data)
+        res_sw.close()
+
 
 if __name__ == "__main__":
     unittest.main()

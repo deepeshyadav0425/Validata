@@ -4,13 +4,80 @@ Evaluates publisher authenticity, domain history patterns, satire recognition, a
 """
 
 import re
+from datetime import datetime, timezone
+from functools import lru_cache
 from urllib.parse import urlparse
+import requests
 from backend.config import (
     TRUSTED_DOMAINS,
     SATIRE_DOMAINS,
     QUESTIONABLE_DOMAINS,
     SUSPICIOUS_TLDS,
 )
+
+
+_DOMAIN_REGEX = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+
+
+def _get_registrable_domain(domain: str) -> str:
+    """Best-effort extraction of registrable root domain for RDAP lookup."""
+    parts = domain.split(".")
+    if len(parts) <= 2:
+        return domain
+    # Handle common two-level ccTLDs like .co.uk, .gov.in, .com.au
+    if len(parts[-1]) == 2 and parts[-2] in {"co", "gov", "ac", "org", "net", "edu", "com"}:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+@lru_cache(maxsize=256)
+def check_domain_age_rdap(domain: str, timeout: float = 2.0) -> dict:
+    """
+    Query public RDAP registry (rdap.org) for domain registration age.
+    100% free, zero API keys required. Fails gracefully if offline or unavailable.
+    """
+    if not domain or not _DOMAIN_REGEX.match(domain):
+        return {"available": False}
+
+    # Skip local/private suffixes
+    if domain.endswith((".local", ".internal", ".localhost")):
+        return {"available": False}
+
+    lookup_domain = _get_registrable_domain(domain)
+    try:
+        resp = requests.get(
+            f"https://rdap.org/domain/{lookup_domain}",
+            headers={"Accept": "application/rdap+json, application/json"},
+            timeout=timeout,
+        )
+        if resp.status_code != 200:
+            return {"available": False}
+
+        data = resp.json()
+        events = data.get("events", [])
+        reg_date_str = None
+        for ev in events:
+            if ev.get("eventAction") == "registration" and ev.get("eventDate"):
+                reg_date_str = ev["eventDate"]
+                break
+
+        if not reg_date_str:
+            return {"available": False}
+
+        # Normalize ISO 8601 timestamp (e.g., 1993-06-03T04:00:00Z)
+        reg_dt = datetime.fromisoformat(reg_date_str.replace("Z", "+00:00"))
+        if reg_dt.tzinfo is None:
+            reg_dt = reg_dt.replace(tzinfo=timezone.utc)
+        age_days = max(0, (datetime.now(timezone.utc) - reg_dt).days)
+        return {
+            "available": True,
+            "lookup_domain": lookup_domain,
+            "registered_at": reg_dt.strftime("%Y-%m-%d"),
+            "age_days": age_days,
+            "age_years": round(age_days / 365.25, 1),
+        }
+    except Exception:
+        return {"available": False}
 
 
 def extract_clean_domain(url_or_domain: str) -> str:
@@ -194,6 +261,36 @@ def analyze_source(url_or_domain: str = "", declared_publisher: str = "") -> dic
         tier = "Academic Institution"
         is_trusted = True
 
+    # 7. Live RDAP Domain Age Check (for unknown/independent domains)
+    rdap_info = {"available": False}
+    if domain and not is_trusted:
+        rdap_info = check_domain_age_rdap(domain)
+        if rdap_info.get("available"):
+            age_days = rdap_info["age_days"]
+            age_years = rdap_info["age_years"]
+            reg_at = rdap_info["registered_at"]
+            if age_days < 30:
+                score -= 30.0
+                is_questionable = True
+                red_flags.append(
+                    f"Brand-new domain registered only {age_days} days ago ({reg_at}) — strong indicator of a pop-up hoax/scam site."
+                )
+            elif age_days < 90:
+                score -= 20.0
+                red_flags.append(
+                    f"Newly registered domain ({age_days} days old, registered {reg_at}) — exercise caution before trusting."
+                )
+            elif age_days < 365:
+                score -= 6.0
+                red_flags.append(
+                    f"Relatively young website domain ({age_days} days old, registered {reg_at})."
+                )
+            elif age_days >= 1825:
+                score += 6.0
+                trust_indicators.append(
+                    f"Established domain history: registered {age_years} years ago ({reg_at})."
+                )
+
     score = max(5.0, min(100.0, score))
     return {
         "domain": domain or "Custom",
@@ -203,6 +300,7 @@ def analyze_source(url_or_domain: str = "", declared_publisher: str = "") -> dic
         "is_questionable": is_questionable,
         "score": score,
         "tier": tier,
+        "rdap": rdap_info,
         "red_flags": red_flags,
         "trust_indicators": trust_indicators,
         "details": f"Analyzed domain '{domain or 'N/A'}' with baseline rating {score:.1f}/100."

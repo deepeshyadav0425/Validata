@@ -5,17 +5,19 @@ Orchestrates multi-layer analysis, scores inputs from any source, and serves the
 """
 
 import os
+import io
 import json
 import time
 from collections import defaultdict
 from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
+from pypdf import PdfReader
 
 from backend.config import SERVER_HOST, SERVER_PORT, DEBUG_MODE, WEIGHTS, VERDICT_THRESHOLDS
 from backend.analyzers.source_analyzer import analyze_source
 from backend.analyzers.style_analyzer import analyze_style
 from backend.analyzers.evidence_analyzer import analyze_evidence
-from backend.analyzers.claim_extractor import extract_claims
+from backend.analyzers.claim_extractor import extract_claims, cross_reference_news
 from backend.models.classifier import predict_text
 from backend.scraper.url_scraper import scrape_article_from_url
 from backend.database.db import (
@@ -112,8 +114,10 @@ def evaluate_content(headline: str, body: str, source_url: str = "", declared_pu
     # Layer 4: Machine Learning NLP Text Classification
     ml_analysis = predict_text(headline, body)
 
-    # Layer 5: Claim Extraction & Factual Verification Links
+    # Layer 5: Claim Extraction & Live RSS News Cross-Referencing
     claims = extract_claims(headline, body)
+    cross_check_query = headline if len(headline.split()) >= 4 else body[:160]
+    live_cross_check = cross_reference_news(cross_check_query)
 
     # Synthesis & Scoring
     is_satire = source_analysis.get("is_satire", False)
@@ -137,6 +141,19 @@ def evaluate_content(headline: str, body: str, source_url: str = "", declared_pu
     trust_indicators.extend(evidence_analysis.get("trust_indicators", []))
     trust_indicators.extend(ml_analysis.get("trust_indicators", []))
 
+    # Apply Live RSS Cross-Reference Signals
+    trusted_corroborations = live_cross_check.get("trusted_corroborations", 0)
+    debunk_signals = live_cross_check.get("debunk_signals", 0)
+    if debunk_signals > 0:
+        red_flags.append(
+            f"Live News Cross-Check: Found {debunk_signals} fact-check/debunk report(s) flagging this story as false or misleading."
+        )
+    elif trusted_corroborations >= 2 and not is_satire and not source_analysis.get("is_questionable"):
+        outlets_str = ", ".join(live_cross_check.get("trusted_outlet_names", [])[:3])
+        trust_indicators.append(
+            f"Live News Cross-Check: Story corroborated by {trusted_corroborations} trusted outlets ({outlets_str})."
+        )
+
     # Calculate Weighted Credibility Score (0 to 100)
     w_src = WEIGHTS["source_reputation"]
     w_sty = WEIGHTS["style_analysis"]
@@ -144,8 +161,12 @@ def evaluate_content(headline: str, body: str, source_url: str = "", declared_pu
     w_ml = WEIGHTS["ml_prediction"]
     w_clm = WEIGHTS["claim_coherence"]
 
-    # Claim coherence aligns with evidence quality and stylistic credibility
+    # Claim coherence aligns with evidence quality, style, and live RSS corroboration
     claim_score = (evidence_analysis["score"] * 0.6) + (style_analysis["score"] * 0.4)
+    if debunk_signals > 0:
+        claim_score = min(claim_score, 20.0)
+    elif trusted_corroborations >= 2 and not source_analysis.get("is_questionable"):
+        claim_score = min(100.0, claim_score + 12.0)
 
     computed_score = (
         (source_analysis["score"] * w_src) +
@@ -154,6 +175,11 @@ def evaluate_content(headline: str, body: str, source_url: str = "", declared_pu
         (ml_analysis["score"] * w_ml) +
         (claim_score * w_clm)
     )
+
+    if debunk_signals > 0:
+        computed_score = min(computed_score, 32.0)
+    elif trusted_corroborations >= 2 and not source_analysis.get("is_questionable") and style_analysis["score"] >= 65:
+        computed_score = min(100.0, computed_score + 6.0)
 
     # Safety caps for high-risk flags
     if source_analysis.get("is_questionable"):
@@ -228,7 +254,8 @@ def evaluate_content(headline: str, body: str, source_url: str = "", declared_pu
         },
         "red_flags": red_flags,
         "trust_indicators": trust_indicators,
-        "claims": claims
+        "claims": claims,
+        "live_cross_check": live_cross_check
     }
 
     # Save to history database
@@ -296,6 +323,62 @@ def api_analyze_url():
         "publisher": scraped.get("publisher"),
         "word_count": scraped.get("word_count")
     }
+    return jsonify(report)
+
+
+@app.route("/api/analyze/pdf", methods=["POST"])
+def api_analyze_pdf():
+    """Extract text from an uploaded PDF file securely and run credibility analysis."""
+    if "file" not in request.files:
+        return jsonify({"error": "No PDF file uploaded."}), 400
+
+    uploaded = request.files["file"]
+    filename = (uploaded.filename or "document.pdf").strip()
+    if not filename.lower().endswith(".pdf"):
+        return jsonify({"error": "Only .pdf files are supported on this endpoint."}), 400
+
+    raw_bytes = uploaded.read(2 * 1024 * 1024 + 1)
+    if len(raw_bytes) > 2 * 1024 * 1024:
+        return jsonify({"error": "PDF exceeds maximum allowed size of 2 MB."}), 413
+
+    # Verify PDF magic header
+    if not raw_bytes.startswith(b"%PDF-"):
+        return jsonify({"error": "Invalid PDF file format."}), 400
+
+    try:
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        extracted_pages = []
+        total_chars = 0
+        max_pages = min(len(reader.pages), 25)
+
+        for idx in range(max_pages):
+            page_text = (reader.pages[idx].extract_text() or "").strip()
+            if page_text:
+                extracted_pages.append(page_text)
+                total_chars += len(page_text)
+            if total_chars >= 50000:
+                break
+
+        full_text = "\n\n".join(extracted_pages)[:50000].strip()
+    except Exception:
+        return jsonify({"error": "Could not extract text from this PDF. It may be encrypted or image-only."}), 422
+
+    if not full_text or len(full_text.split()) < 3:
+        return jsonify({
+            "error": "No readable text found inside this PDF (it may be a scanned image PDF)."
+        }), 422
+
+    lines = [ln.strip() for ln in full_text.splitlines() if len(ln.strip()) > 10]
+    headline = lines[0][:180] if lines else os.path.splitext(os.path.basename(filename))[0]
+    body = full_text
+
+    report = evaluate_content(
+        headline=headline,
+        body=body,
+        source_url="",
+        declared_publisher="Uploaded PDF Document"
+    )
+    report["extracted_preview"] = body[:600]
     return jsonify(report)
 
 

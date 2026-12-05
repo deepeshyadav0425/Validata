@@ -3,8 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+  <meta name="theme-color" content="#00e676">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>Validata — Authenticity Engine | Smart Fake News & Message Detector</title>
+  <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" href="assets/validata_icon_transparent.png">
+  <link rel="apple-touch-icon" href="assets/validata_icon_clean.png">
   <link rel="stylesheet" href="style.css">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -318,9 +323,9 @@
       <div id="tab-file" class="tab-panel">
         <div class="file-drop-zone" id="fileDropZone">
           <div class="drop-icon">📁</div>
-          <h3>Drag and drop your news document here</h3>
-          <p class="drop-hint">Supports text files (.txt, .md, .doc, .json, .csv)</p>
-          <input type="file" id="fileInputElement" accept=".txt,.md,.json,.csv,.text" style="display:none;">
+          <h3>Drag and drop your news document or PDF here</h3>
+          <p class="drop-hint">Supports PDF documents (.pdf) and text files (.txt, .md, .json, .csv)</p>
+          <input type="file" id="fileInputElement" accept=".pdf,.txt,.md,.json,.csv,.text" style="display:none;">
           <button type="button" id="btnBrowseFile" class="btn btn-glass">
             Choose File on This Device
           </button>
@@ -552,6 +557,13 @@
             </div>
           </div>
         </div>
+      </div>
+
+      <!-- LIVE NEWS WIRE CORROBORATION CARD -->
+      <div id="liveCrossCheckCard" class="card claims-card" style="display: none;">
+        <h3 class="card-title">🌐 Live Global News Cross-Check</h3>
+        <p id="liveCrossCheckSummary" class="card-desc"></p>
+        <div id="liveCrossCheckList" class="claims-list"></div>
       </div>
 
       <!-- EXTRACTED CLAIMS & 1-CLICK VERIFICATION HUB -->

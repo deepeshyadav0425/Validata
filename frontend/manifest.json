@@ -1,0 +1,33 @@
+{
+  "name": "Validata — Authenticity Engine",
+  "short_name": "Validata",
+  "description": "AI-powered fake news, WhatsApp forward, PDF, and rumor detector for any device.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#060b17",
+  "theme_color": "#00e676",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/assets/validata_icon_clean.png",
+      "sizes": "260x220",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/validata_mark_vibrant.png",
+      "sizes": "260x220",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  }
+}

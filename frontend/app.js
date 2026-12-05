@@ -37,7 +37,40 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("modalCloseBtn").addEventListener("click", closeModal);
   document.getElementById("modalDismissBtn").addEventListener("click", closeModal);
   document.getElementById("modalPrintBtn").addEventListener("click", () => window.print());
+
+  // PWA Service Worker & Mobile Share Target Handler
+  initPWA();
 });
+
+function initPWA() {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+
+  // Handle incoming Share Target query parameters from mobile Share sheet
+  const params = new URLSearchParams(window.location.search);
+  const sharedUrl = params.get("url") || "";
+  const sharedText = params.get("text") || "";
+  const sharedTitle = params.get("title") || "";
+
+  if (sharedUrl || sharedText || sharedTitle) {
+    // Clean URL bar without reloading
+    window.history.replaceState({}, document.title, "/");
+
+    if (sharedUrl && !sharedText) {
+      switchTab("tab-url");
+      document.getElementById("inputUrl").value = sharedUrl;
+      document.getElementById("workspaceSection").scrollIntoView({ behavior: "smooth" });
+    } else {
+      switchTab("tab-text");
+      document.getElementById("inputHeadline").value = sharedTitle || sharedText.slice(0, 120);
+      document.getElementById("inputBody").value = sharedText || sharedTitle;
+      if (sharedUrl) document.getElementById("inputSourceUrl").value = sharedUrl;
+      updateWordCount();
+      document.getElementById("workspaceSection").scrollIntoView({ behavior: "smooth" });
+    }
+  }
+}
 
 /* ========================================================= */
 /* SENIOR-FRIENDLY FONT SIZE SCALING                         */
@@ -266,7 +299,39 @@ function initFileUpload() {
     }
   });
 
-  function processSelectedFile(file) {
+  async function processSelectedFile(file) {
+    if (file.size > 2 * 1024 * 1024) {
+      alert("File exceeds the 2 MB maximum size limit.");
+      statusDiv.textContent = "";
+      return;
+    }
+
+    if (file.name.toLowerCase().endsWith(".pdf")) {
+      statusDiv.textContent = `Extracting & verifying PDF "${file.name}"...`;
+      const formData = new FormData();
+      formData.append("file", file);
+
+      try {
+        const res = await fetch("/api/analyze/pdf", {
+          method: "POST",
+          body: formData
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Failed to analyze PDF");
+        }
+        statusDiv.textContent = `✓ Extracted & verified "${file.name}"!`;
+        currentAnalysisReport = data;
+        displayResults(data);
+        fetchHistory();
+        fetchGlobalStats();
+      } catch (err) {
+        alert("PDF Check Failed: " + err.message);
+        statusDiv.textContent = "";
+      }
+      return;
+    }
+
     statusDiv.textContent = `Reading "${file.name}"...`;
     const reader = new FileReader();
     reader.onload = function(evt) {
@@ -512,6 +577,45 @@ function displayResults(report) {
       li.textContent = `✓ ${t}`;
       listTrust.appendChild(li);
     });
+  }
+
+  // Live RSS News Cross-Check
+  const ccCard = document.getElementById("liveCrossCheckCard");
+  const ccSummary = document.getElementById("liveCrossCheckSummary");
+  const ccList = document.getElementById("liveCrossCheckList");
+  const cc = report.live_cross_check || {};
+  if (ccCard && ccList && ccSummary) {
+    ccList.innerHTML = "";
+    if (cc.available && cc.matches && cc.matches.length > 0) {
+      ccCard.style.display = "block";
+      if (cc.debunk_signals > 0) {
+        ccSummary.textContent = `⚠️ Warning: Found ${cc.debunk_signals} live fact-check or debunk report(s) related to this topic.`;
+      } else if (cc.trusted_corroborations > 0) {
+        ccSummary.textContent = `✅ Corroborated by ${cc.trusted_corroborations} trusted news outlet(s) in live news wires.`;
+      } else {
+        ccSummary.textContent = `Found ${cc.matches.length} related headline(s) in live news feeds (verify source quality below).`;
+      }
+
+      cc.matches.forEach(match => {
+        const item = document.createElement("div");
+        item.className = "claim-item";
+        const badgeLabel = match.is_debunk
+          ? "🚨 FACT-CHECK / DEBUNK"
+          : (match.is_trusted_outlet ? "✅ TRUSTED NEWSROOM" : "📰 RELATED COVERAGE");
+        item.innerHTML = `
+          <div class="claim-type">${badgeLabel} — ${escapeHtml(match.source || "")}</div>
+          <p class="claim-quote">${escapeHtml(match.title || "")}</p>
+          <div class="claim-links">
+            <a href="${sanitizeUrl(match.article_url)}" target="_blank" rel="noopener noreferrer" class="fact-link">
+              Read Original Coverage ↗
+            </a>
+          </div>
+        `;
+        ccList.appendChild(item);
+      });
+    } else {
+      ccCard.style.display = "none";
+    }
   }
 
   // Claims

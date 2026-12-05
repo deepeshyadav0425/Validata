@@ -4,6 +4,7 @@ Trains an NLP text classifier using TF-IDF n-grams and calibrated linear classif
 """
 
 import os
+import csv
 import joblib
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
@@ -139,43 +140,85 @@ DATASET = [
 ]
 
 
+def load_training_data():
+    """Combine curated multi-domain forward samples with cleaned benchmark news corpus."""
+    texts = []
+    labels = []
+
+    # Add curated samples (duplicated 3x so short WhatsApp/social forward patterns carry strong signal)
+    for headline, body, label in DATASET:
+        sample = f"{headline} {body}".strip()
+        for _ in range(3):
+            texts.append(sample)
+            labels.append(label)
+
+    # Load benchmark dataset if present
+    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    csv_path = os.path.join(base_dir, "datasets", "benchmark_news.csv")
+    if os.path.exists(csv_path):
+        with open(csv_path, "r", encoding="utf-8") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                t = (row.get("title") or "").strip()
+                b = (row.get("text") or "").strip()
+                try:
+                    lbl = int(row.get("label", 0))
+                except ValueError:
+                    continue
+                if t or b:
+                    texts.append(f"{t} {b}".strip())
+                    labels.append(lbl)
+
+    return texts, labels
+
+
 def train_and_save_model():
-    """Train the model on the balanced corpus and persist with joblib."""
-    print("Preparing training corpus...")
-    texts = [f"{item[0]} {item[1]}" for item in DATASET]
-    labels = [item[2] for item in DATASET]
+    """Train the model on the combined corpus, evaluate on holdout split, and persist with joblib."""
+    print("Preparing expanded training corpus...")
+    texts, labels = load_training_data()
+    print(f"Total training documents: {len(texts)} (Genuine={sum(labels)}, Fake={len(labels) - sum(labels)})")
 
-    # Pipeline with TF-IDF Vectorizer and Logistic Regression
-    pipeline = Pipeline([
-        ('tfidf', TfidfVectorizer(
-            ngram_range=(1, 2),
-            min_df=1,
-            max_df=0.95,
-            sublinear_tf=True,
-            strip_accents='unicode',
-            lowercase=True
-        )),
-        ('clf', LogisticRegression(
-            C=1.5,
-            class_weight='balanced',
-            random_state=42,
-            max_iter=500
-        ))
-    ])
+    def build_pipeline():
+        return Pipeline([
+            ('tfidf', TfidfVectorizer(
+                ngram_range=(1, 2),
+                min_df=2,
+                max_df=0.90,
+                max_features=15000,
+                sublinear_tf=True,
+                strip_accents='unicode',
+                lowercase=True
+            )),
+            ('clf', LogisticRegression(
+                C=2.0,
+                class_weight='balanced',
+                random_state=42,
+                max_iter=1000
+            ))
+        ])
 
-    print("Fitting model...")
+    # Evaluate generalization on stratified 80/20 holdout split
+    X_train, X_val, y_train, y_val = train_test_split(
+        texts, labels, test_size=0.2, random_state=42, stratify=labels
+    )
+    eval_pipe = build_pipeline()
+    eval_pipe.fit(X_train, y_train)
+    val_preds = eval_pipe.predict(X_val)
+    val_acc = accuracy_score(y_val, val_preds)
+    print(f"Holdout Validation Accuracy: {val_acc * 100:.2f}%")
+    print(classification_report(y_val, val_preds, target_names=["Fake/Clickbait", "Genuine"]))
+
+    # Refit final model on full combined corpus
+    print("Fitting final production model on full corpus...")
+    pipeline = build_pipeline()
     pipeline.fit(texts, labels)
 
-    preds = pipeline.predict(texts)
-    acc = accuracy_score(labels, preds)
-    print(f"Training Accuracy: {acc * 100:.2f}%")
-    print(classification_report(labels, preds, target_names=["Fake/Clickbait", "Genuine"]))
-
-    # Save to file
+    # Save compressed model artifact for fast Vercel cold starts
     out_dir = os.path.dirname(os.path.abspath(__file__))
     model_path = os.path.join(out_dir, "fake_news_model.pkl")
-    joblib.dump(pipeline, model_path)
-    print(f"Saved trained model to {model_path}")
+    joblib.dump(pipeline, model_path, compress=3)
+    size_kb = os.path.getsize(model_path) / 1024.0
+    print(f"Saved trained model to {model_path} ({size_kb:.1f} KB)")
     return pipeline
 
 
