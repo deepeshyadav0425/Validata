@@ -1,8 +1,9 @@
-const CACHE_NAME = "validata-shell-v1";
+const CACHE_NAME = "validata-shell-v2";
 const SHELL_ASSETS = [
   "/",
   "/style.css",
   "/app.js",
+  "/chart.umd.min.js",
   "/manifest.json",
   "/assets/validata_icon_clean.png",
   "/assets/validata_mark_vibrant.png",

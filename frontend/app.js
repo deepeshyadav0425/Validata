@@ -671,6 +671,7 @@ function updatePillar(name, score, desc) {
 /* RADAR CHART (Luminous Emerald & Cyan Glow)                */
 /* ========================================================= */
 function renderRadarChart(metrics) {
+  if (typeof Chart === "undefined") return;
   const ctx = document.getElementById("radarChart");
   if (!ctx) return;
 
